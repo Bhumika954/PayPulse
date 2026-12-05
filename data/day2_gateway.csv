@@ -1,0 +1,4 @@
+
+transaction_id,merchant_id,amount,transaction_time,status
+TXN2001,MRC001,1200.00,2026-12-05T10:00:00,SETTLED
+TXN2002,MRC002,750.00,2026-12-05T11:00:00,SETTLED
