@@ -235,4 +235,4 @@ Computer Science & Engineering | Software Developer
 
 ---
 
-\<p align="center">   \<b>PayPulse — Bringing clarity to every transaction.\</b> \</p>
+
