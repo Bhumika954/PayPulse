@@ -1,6 +1,18 @@
-
+# Dependencies and build files
 node_modules/
 *.class
 *.log
 .env
 .DS_Store
+java-engine/out/
+
+# Generated reconciliation data
+data/reconciliation.json
+data/reconciliation-history.json
+data/reconciliation-history-before-cleanup.json
+data/day2-test-report.json
+data/reports/
+data/uploads/
+
+# Local backups
+data_backup_before_day2/
