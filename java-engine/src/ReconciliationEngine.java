@@ -1,6 +1,7 @@
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -30,7 +31,10 @@ public class ReconciliationEngine {
     }
 
     static class Result {
-        String id, merchantId, category, details;
+        String id;
+        String merchantId;
+        String category;
+        String details;
         BigDecimal amount;
 
         Result(String id, String merchantId, BigDecimal amount,
@@ -77,39 +81,86 @@ public class ReconciliationEngine {
         return values;
     }
 
+    // Normalizes CSV headers, including UTF-8 BOM and surrounding quotes.
+    static String normalizeHeader(String header) {
+        return header
+                .replace("\uFEFF", "")
+                .replace("\"", "")
+                .trim()
+                .toLowerCase();
+    }
+
     static List<Transaction> readTransactions(
             String filename, boolean gateway) throws IOException {
 
-        List<String> lines = Files.readAllLines(Path.of(filename));
+        List<String> lines = Files.readAllLines(
+                Path.of(filename), StandardCharsets.UTF_8);
 
         if (lines.isEmpty()) {
             throw new IllegalArgumentException("Empty CSV: " + filename);
         }
 
-        List<String> headers = parseCsvLine(lines.get(0));
+        // Find the first non-empty line to use as the header.
+        int headerIndex = 0;
+
+        while (headerIndex < lines.size()
+                && lines.get(headerIndex).isBlank()) {
+            headerIndex++;
+        }
+
+        if (headerIndex >= lines.size()) {
+            throw new IllegalArgumentException(
+                    "CSV contains no header: " + filename);
+        }
+
+        List<String> rawHeaders = parseCsvLine(lines.get(headerIndex));
+        List<String> headers = new ArrayList<>();
+
+        for (String header : rawHeaders) {
+            headers.add(normalizeHeader(header));
+        }
+
+        String requiredTimeColumn =
+                gateway ? "transaction_time" : "settlement_time";
+
+        for (String required : List.of(
+                "transaction_id", "merchant_id",
+                "amount", requiredTimeColumn, "status")) {
+
+            if (!headers.contains(required)) {
+                throw new IllegalArgumentException(
+                        "Missing CSV header '" + required
+                                + "' in " + filename
+                                + ". Detected headers: " + headers);
+            }
+        }
+
         List<Transaction> transactions = new ArrayList<>();
 
-        for (int i = 1; i < lines.size(); i++) {
-            if (lines.get(i).isBlank()) continue;
+        for (int i = headerIndex + 1; i < lines.size(); i++) {
+            if (lines.get(i).isBlank()) {
+                continue;
+            }
 
             try {
                 List<String> row = parseCsvLine(lines.get(i));
 
                 if (row.size() != headers.size()) {
-                    throw new IllegalArgumentException("Invalid column count");
+                    throw new IllegalArgumentException(
+                            "Expected " + headers.size()
+                                    + " columns but found " + row.size());
                 }
 
                 Map<String, String> values = new LinkedHashMap<>();
 
                 for (int j = 0; j < headers.size(); j++) {
-                    values.put(headers.get(j).toLowerCase(), row.get(j));
+                    values.put(headers.get(j), row.get(j).trim());
                 }
 
                 String id = values.get("transaction_id");
                 String merchant = values.get("merchant_id");
                 String amountText = values.get("amount");
-                String timeText = values.get(
-                        gateway ? "transaction_time" : "settlement_time");
+                String timeText = values.get(requiredTimeColumn);
                 String status = values.get("status");
 
                 if (id == null || id.isBlank()
@@ -117,7 +168,8 @@ public class ReconciliationEngine {
                         || amountText == null || amountText.isBlank()
                         || timeText == null || timeText.isBlank()
                         || status == null || status.isBlank()) {
-                    throw new IllegalArgumentException("Missing required field");
+                    throw new IllegalArgumentException(
+                            "Missing required field");
                 }
 
                 BigDecimal amount = new BigDecimal(amountText);
@@ -129,13 +181,24 @@ public class ReconciliationEngine {
                 LocalDateTime time = LocalDateTime.parse(timeText);
 
                 transactions.add(new Transaction(
-                        id, merchant, amount, time, status.toUpperCase()));
+                        id.trim(),
+                        merchant.trim(),
+                        amount,
+                        time,
+                        status.trim().toUpperCase()
+                ));
 
             } catch (Exception e) {
-                System.out.println("Skipped invalid row " + (i + 1)
-                        + " in " + filename + ": " + e.getMessage());
+                System.out.println(
+                        "Skipped invalid row " + (i + 1)
+                                + " in " + filename + ": "
+                                + e.getMessage());
             }
         }
+
+        System.out.println(
+                "Read " + transactions.size()
+                        + " valid transactions from " + filename);
 
         return transactions;
     }
@@ -170,7 +233,9 @@ public class ReconciliationEngine {
         ));
 
         MerchantSummary summary = summaries.computeIfAbsent(
-                transaction.merchantId, key -> new MerchantSummary());
+                transaction.merchantId,
+                key -> new MerchantSummary()
+        );
 
         summary.discrepancies++;
     }
@@ -190,7 +255,9 @@ public class ReconciliationEngine {
     }
 
     static String json(String value) {
-        if (value == null) return "null";
+        if (value == null) {
+            return "null";
+        }
 
         return "\"" + value.replace("\\", "\\\\")
                 .replace("\"", "\\\"")
@@ -199,7 +266,9 @@ public class ReconciliationEngine {
     }
 
     static String money(BigDecimal amount) {
-        return amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+        return amount.setScale(
+                2, java.math.RoundingMode.HALF_UP
+        ).toPlainString();
     }
 
     static void writeReport(
@@ -216,7 +285,9 @@ public class ReconciliationEngine {
         StringBuilder output = new StringBuilder();
 
         output.append("{\n");
-        output.append("\"generatedAt\":").append(json(LocalDateTime.now().toString())).append(",\n");
+        output.append("\"generatedAt\":")
+                .append(json(LocalDateTime.now().toString()))
+                .append(",\n");
 
         output.append("\"summary\":{");
         output.append("\"gatewayTransactions\":").append(gatewayCount).append(",");
@@ -224,25 +295,28 @@ public class ReconciliationEngine {
         output.append("\"matchedTransactions\":").append(matched).append(",");
         output.append("\"midnightCutoffShifts\":").append(midnightShifts).append(",");
         output.append("\"discrepancyCount\":").append(discrepancies.size()).append(",");
-        output.append("\"totalMerchantPayout\":");
 
         for (MerchantSummary summary : summaries.values()) {
             totalPayout = totalPayout.add(summary.payout);
         }
 
-        output.append(money(totalPayout)).append("},\n");
+        output.append("\"totalMerchantPayout\":")
+                .append(money(totalPayout)).append("},\n");
 
         output.append("\"merchantSummaries\":[");
 
         boolean first = true;
 
         for (Map.Entry<String, MerchantSummary> entry : summaries.entrySet()) {
-            if (!first) output.append(",");
-            first = false;
+            if (!first) {
+                output.append(",");
+            }
 
+            first = false;
             MerchantSummary s = entry.getValue();
 
-            output.append("{\"merchantId\":").append(json(entry.getKey()));
+            output.append("{\"merchantId\":")
+                    .append(json(entry.getKey()));
             output.append(",\"matchedTransactions\":").append(s.matched);
             output.append(",\"discrepancies\":").append(s.discrepancies);
             output.append(",\"payout\":").append(money(s.payout)).append("}");
@@ -253,7 +327,10 @@ public class ReconciliationEngine {
         first = true;
 
         for (Result r : discrepancies) {
-            if (!first) output.append(",");
+            if (!first) {
+                output.append(",");
+            }
+
             first = false;
 
             output.append("{\"transactionId\":").append(json(r.id));
@@ -265,7 +342,17 @@ public class ReconciliationEngine {
 
         output.append("]\n}");
 
-        Files.writeString(Path.of(outputFile), output.toString());
+        Path reportPath = Path.of(outputFile);
+
+        if (reportPath.getParent() != null) {
+            Files.createDirectories(reportPath.getParent());
+        }
+
+        Files.writeString(
+                reportPath,
+                output.toString(),
+                StandardCharsets.UTF_8
+        );
     }
 
     public static void main(String[] args) throws Exception {
@@ -279,19 +366,28 @@ public class ReconciliationEngine {
         String outputFile = args.length > 2
                 ? args[2] : "data/reconciliation.json";
 
-        List<Transaction> gateway = readTransactions(gatewayFile, true);
-        List<Transaction> bank = readTransactions(bankFile, false);
+        List<Transaction> gateway =
+                readTransactions(gatewayFile, true);
 
-        Map<String, List<Transaction>> gatewayMap = groupById(gateway);
-        Map<String, List<Transaction>> bankMap = groupById(bank);
+        List<Transaction> bank =
+                readTransactions(bankFile, false);
+
+        Map<String, List<Transaction>> gatewayMap =
+                groupById(gateway);
+
+        Map<String, List<Transaction>> bankMap =
+                groupById(bank);
 
         List<Result> discrepancies = new ArrayList<>();
-        Map<String, MerchantSummary> summaries = new LinkedHashMap<>();
+
+        Map<String, MerchantSummary> summaries =
+                new LinkedHashMap<>();
 
         int matched = 0;
         int midnightShifts = 0;
 
-        for (Map.Entry<String, List<Transaction>> entry : gatewayMap.entrySet()) {
+        for (Map.Entry<String, List<Transaction>> entry
+                : gatewayMap.entrySet()) {
 
             String id = entry.getKey();
             List<Transaction> gatewayRecords = entry.getValue();
@@ -299,9 +395,11 @@ public class ReconciliationEngine {
 
             if (gatewayRecords.size() > 1) {
                 for (Transaction g : gatewayRecords) {
-                    addDiscrepancy(discrepancies, summaries, g,
+                    addDiscrepancy(
+                            discrepancies, summaries, g,
                             "DUPLICATE_GATEWAY_TRANSACTION",
-                            "Transaction ID appears multiple times in gateway file");
+                            "Transaction ID appears multiple times in gateway file"
+                    );
                 }
                 continue;
             }
@@ -309,52 +407,66 @@ public class ReconciliationEngine {
             Transaction g = gatewayRecords.get(0);
 
             if ("PENDING_REFUND".equals(g.status)) {
-                addDiscrepancy(discrepancies, summaries, g,
+                addDiscrepancy(
+                        discrepancies, summaries, g,
                         "PENDING_REFUND",
-                        "Refund has been initiated but is not confirmed as settled");
+                        "Refund has been initiated but is not confirmed as settled"
+                );
                 continue;
             }
 
             if (bankRecords == null || bankRecords.isEmpty()) {
-                addDiscrepancy(discrepancies, summaries, g,
+                addDiscrepancy(
+                        discrepancies, summaries, g,
                         "MISSING_IN_BANK",
-                        "Gateway transaction has no corresponding bank record");
+                        "Gateway transaction has no corresponding bank record"
+                );
                 continue;
             }
 
             if (bankRecords.size() > 1) {
-                addDiscrepancy(discrepancies, summaries, g,
+                addDiscrepancy(
+                        discrepancies, summaries, g,
                         "DUPLICATE_BANK_TRANSACTION",
-                        "Multiple bank records found for this transaction ID");
+                        "Multiple bank records found for this transaction ID"
+                );
                 continue;
             }
 
             Transaction b = bankRecords.get(0);
 
             if (!"SETTLED".equals(b.status)) {
-                addDiscrepancy(discrepancies, summaries, g,
+                addDiscrepancy(
+                        discrepancies, summaries, g,
                         "BANK_NOT_SETTLED",
-                        "Bank record exists but is not marked as settled");
+                        "Bank record exists but is not marked as settled"
+                );
                 continue;
             }
 
             if (g.amount.compareTo(b.amount) != 0) {
-                addDiscrepancy(discrepancies, summaries, g,
+                addDiscrepancy(
+                        discrepancies, summaries, g,
                         "AMOUNT_MISMATCH",
                         "Gateway amount " + money(g.amount)
-                                + " differs from bank amount " + money(b.amount));
+                                + " differs from bank amount " + money(b.amount)
+                );
                 continue;
             }
 
             MerchantSummary summary = summaries.computeIfAbsent(
-                    g.merchantId, key -> new MerchantSummary());
+                    g.merchantId,
+                    key -> new MerchantSummary()
+            );
 
             summary.payout = summary.payout.add(b.amount);
 
             if (isMidnightShift(g.time, b.time)) {
-                addDiscrepancy(discrepancies, summaries, g,
+                addDiscrepancy(
+                        discrepancies, summaries, g,
                         "MIDNIGHT_CUTOFF_SHIFT",
-                        "Matching transaction crossed the midnight date boundary");
+                        "Matching transaction crossed the midnight date boundary"
+                );
 
                 midnightShifts++;
             } else {
@@ -363,19 +475,31 @@ public class ReconciliationEngine {
             }
         }
 
-        for (Map.Entry<String, List<Transaction>> entry : bankMap.entrySet()) {
+        for (Map.Entry<String, List<Transaction>> entry
+                : bankMap.entrySet()) {
 
-            if (gatewayMap.containsKey(entry.getKey())) continue;
+            if (gatewayMap.containsKey(entry.getKey())) {
+                continue;
+            }
 
             for (Transaction b : entry.getValue()) {
-                addDiscrepancy(discrepancies, summaries, b,
+                addDiscrepancy(
+                        discrepancies, summaries, b,
                         "MISSING_IN_GATEWAY",
-                        "Bank settlement has no corresponding gateway transaction");
+                        "Bank settlement has no corresponding gateway transaction"
+                );
             }
         }
 
-        writeReport(outputFile, discrepancies, summaries,
-                gateway.size(), bank.size(), matched, midnightShifts);
+        writeReport(
+                outputFile,
+                discrepancies,
+                summaries,
+                gateway.size(),
+                bank.size(),
+                matched,
+                midnightShifts
+        );
 
         System.out.println("\n========== PAYPULSE RECONCILIATION ==========");
         System.out.println("Gateway transactions : " + gateway.size());
