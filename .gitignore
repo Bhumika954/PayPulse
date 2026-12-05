@@ -16,3 +16,5 @@ data/uploads/
 
 # Local backups
 data_backup_before_day2/
+data/console-reports/
+data/console-history.txt
